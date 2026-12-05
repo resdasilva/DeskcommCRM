@@ -230,7 +230,12 @@ describe("a release chega à página de changelog da LP", () => {
     expect(codigo, "a sonda voltou a passar o HTML por pipeline").not.toMatch(/(^|[^|])\|\s*grep\b/m);
   });
 
-  it("quando a LP não lista a versão, o erro nomeia o status de cada página que faltou", () => {
+  // Os cenários que reprovam rodam as 35 tentativas do passo, com um subshell por página em cada
+  // uma. No Windows cada subshell do bash do Git custa dezenas de ms: 15 s com o arquivo sozinho,
+  // e passou de 60 s sob a suíte inteira. O teto é para a máquina, não para o passo; no Linux e
+  // no CI segue o padrão da suíte.
+  const teto = process.platform === "win32" ? 300_000 : undefined;
+  it("quando a LP não lista a versão, o erro nomeia o status de cada página que faltou", { timeout: teto }, () => {
     // O `|| true` da sonda faz um 404 virar HTML vazio, e HTML vazio reprova igual a uma página no
     // ar que não lista a versão. São desfechos opostos — 404 é a vitrine fora do ar, e nenhuma
     // espera conserta; 200 é a versão que não chegou ao CHANGELOG que a LP lê — e só o status os
