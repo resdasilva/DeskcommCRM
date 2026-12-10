@@ -180,9 +180,12 @@ describe("AgentRowMenu — a lista acompanha a ação sem F5", () => {
  * #23: quando a action LANÇA (rede caiu, servidor fora), o `catch` jogava o
  * erro fora e o toast dizia só "Erro ao executar ação." — sem dizer qual ação
  * nem por quê. A pessoa não sabia se tentava de novo. Agora o título diz qual
- * ação falhou e a causa vai na `description`, no padrão dos outros toasts.
+ * ação falhou e a descrição é a frase traduzida de falha de conexão — nunca o
+ * `err.message` cru ("Failed to fetch" é inglês e não diz nada).
  */
-describe("AgentRowMenu — exceção na ação diz qual ação e a causa", () => {
+const SEM_SERVIDOR = "Não consegui falar com o servidor. Confira a internet e tente de novo.";
+
+describe("AgentRowMenu — exceção na ação diz qual ação falhou", () => {
   beforeEach(() => {
     vi.mocked(toast.error).mockClear();
     vi.mocked(duplicateAgentAction).mockReset();
@@ -190,7 +193,7 @@ describe("AgentRowMenu — exceção na ação diz qual ação e a causa", () =>
     vi.mocked(archiveAgentAction).mockReset();
   });
 
-  it("duplicar que lança mostra a ação no título e a causa na descrição", async () => {
+  it("duplicar que lança mostra a ação no título e a frase traduzida, não o erro cru", async () => {
     vi.mocked(duplicateAgentAction).mockRejectedValue(new Error("Failed to fetch"));
     const user = userEvent.setup({ delay: null });
     render(<AgentRowMenu agent={agente(false)} />);
@@ -201,7 +204,7 @@ describe("AgentRowMenu — exceção na ação diz qual ação e a causa", () =>
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
     expect(toast.error).toHaveBeenCalledWith("Não foi possível duplicar o agente.", {
-      description: "Failed to fetch",
+      description: SEM_SERVIDOR,
     });
     expect(invalidar).not.toHaveBeenCalled();
   });
@@ -216,11 +219,11 @@ describe("AgentRowMenu — exceção na ação diz qual ação e a causa", () =>
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
     expect(toast.error).toHaveBeenCalledWith("Não foi possível pausar o agente.", {
-      description: "Servidor indisponível",
+      description: SEM_SERVIDOR,
     });
   });
 
-  it("arquivar que lança algo sem mensagem não inventa causa", async () => {
+  it("arquivar que lança algo sem forma de erro mostra a mesma frase", async () => {
     vi.mocked(archiveAgentAction).mockRejectedValue("sem forma de erro");
     const { user, arquivar } = await abreMenu(false);
 
@@ -229,7 +232,7 @@ describe("AgentRowMenu — exceção na ação diz qual ação e a causa", () =>
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
     expect(toast.error).toHaveBeenCalledWith("Não foi possível arquivar o agente.", {
-      description: undefined,
+      description: SEM_SERVIDOR,
     });
   });
 });

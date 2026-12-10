@@ -51,7 +51,9 @@ export function AgentRowMenu({ agent }: Props) {
   const isDefault = agent.is_default;
 
   // `falhou` é o título do toast quando a action LANÇA (rede, servidor fora):
-  // diz qual ação não saiu, e a causa da exceção vai na `description` (#23).
+  // diz qual ação não saiu (#23). A `description` é a frase traduzida, não o
+  // `err.message`: na rede caída ele é "Failed to fetch", inglês que não diz nada
+  // (mesmo motivo de `CartaoDoJev.tsx` e `PainelDeProvedores.tsx`).
   const run = (
     label: string,
     falhou: string,
@@ -70,9 +72,9 @@ export function AgentRowMenu({ agent }: Props) {
               : res.message ?? `${t("Falha")}: ${res.error ?? "unknown"}`;
           toast.error(message);
         }
-      } catch (err) {
+      } catch {
         toast.error(falhou, {
-          description: err instanceof Error && err.message ? err.message : undefined,
+          description: t("Não consegui falar com o servidor. Confira a internet e tente de novo."),
         });
       }
     });
