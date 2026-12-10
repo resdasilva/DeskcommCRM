@@ -50,7 +50,13 @@ export function AgentRowMenu({ agent }: Props) {
   const isArchived = status === "archived";
   const isDefault = agent.is_default;
 
-  const run = (label: string, action: () => Promise<{ ok: boolean; error?: string; message?: string }>) => {
+  // `falhou` é o título do toast quando a action LANÇA (rede, servidor fora):
+  // diz qual ação não saiu, e a causa da exceção vai na `description` (#23).
+  const run = (
+    label: string,
+    falhou: string,
+    action: () => Promise<{ ok: boolean; error?: string; message?: string }>,
+  ) => {
     startTransition(async () => {
       try {
         const res = await action();
@@ -64,8 +70,10 @@ export function AgentRowMenu({ agent }: Props) {
               : res.message ?? `${t("Falha")}: ${res.error ?? "unknown"}`;
           toast.error(message);
         }
-      } catch {
-        toast.error(t("Erro ao executar ação."));
+      } catch (err) {
+        toast.error(falhou, {
+          description: err instanceof Error && err.message ? err.message : undefined,
+        });
       }
     });
   };
@@ -92,7 +100,11 @@ export function AgentRowMenu({ agent }: Props) {
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={isArchived}
-            onSelect={() => run(t("Agente duplicado."), () => duplicateAgentAction(agent.id))}
+            onSelect={() =>
+              run(t("Agente duplicado."), t("Não foi possível duplicar o agente."), () =>
+                duplicateAgentAction(agent.id),
+              )
+            }
           >
             <Copy size={14} aria-hidden className="mr-2" /> {t("Duplicar")}
           </DropdownMenuItem>
@@ -108,14 +120,22 @@ export function AgentRowMenu({ agent }: Props) {
           {isPaused ? (
             <DropdownMenuItem
               disabled={isArchived}
-              onSelect={() => run(t("Agente reativado."), () => unpauseAgentAction(agent.id))}
+              onSelect={() =>
+                run(t("Agente reativado."), t("Não foi possível reativar o agente."), () =>
+                  unpauseAgentAction(agent.id),
+                )
+              }
             >
               <Play size={14} aria-hidden className="mr-2" /> {t("Despausar")}
             </DropdownMenuItem>
           ) : (
             <DropdownMenuItem
               disabled={isArchived}
-              onSelect={() => run(t("Agente pausado."), () => pauseAgentAction(agent.id))}
+              onSelect={() =>
+                run(t("Agente pausado."), t("Não foi possível pausar o agente."), () =>
+                  pauseAgentAction(agent.id),
+                )
+              }
             >
               <Pause size={14} aria-hidden className="mr-2" /> {t("Pausar")}
             </DropdownMenuItem>
@@ -164,7 +184,9 @@ export function AgentRowMenu({ agent }: Props) {
             <AlertDialogCancel>{t("Cancelar")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
-                run(t("Agente arquivado."), () => archiveAgentAction(agent.id))
+                run(t("Agente arquivado."), t("Não foi possível arquivar o agente."), () =>
+                  archiveAgentAction(agent.id),
+                )
               }
             >
               {t("Arquivar")}

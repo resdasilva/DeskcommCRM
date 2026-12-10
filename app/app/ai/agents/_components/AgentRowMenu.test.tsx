@@ -26,7 +26,12 @@ vi.mock("../_actions", () => ({
 }));
 
 import { toast } from "sonner";
-import { archiveAgentAction, duplicateAgentAction, renameAgentAction } from "../_actions";
+import {
+  archiveAgentAction,
+  duplicateAgentAction,
+  pauseAgentAction,
+  renameAgentAction,
+} from "../_actions";
 import { agentsListQueryKey } from "@/hooks/ai/useAgents";
 import { AgentRowMenu } from "./AgentRowMenu";
 
@@ -168,5 +173,63 @@ describe("AgentRowMenu — a lista acompanha a ação sem F5", () => {
 
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(invalidar).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * #23: quando a action LANÇA (rede caiu, servidor fora), o `catch` jogava o
+ * erro fora e o toast dizia só "Erro ao executar ação." — sem dizer qual ação
+ * nem por quê. A pessoa não sabia se tentava de novo. Agora o título diz qual
+ * ação falhou e a causa vai na `description`, no padrão dos outros toasts.
+ */
+describe("AgentRowMenu — exceção na ação diz qual ação e a causa", () => {
+  beforeEach(() => {
+    vi.mocked(toast.error).mockClear();
+    vi.mocked(duplicateAgentAction).mockReset();
+    vi.mocked(pauseAgentAction).mockReset();
+    vi.mocked(archiveAgentAction).mockReset();
+  });
+
+  it("duplicar que lança mostra a ação no título e a causa na descrição", async () => {
+    vi.mocked(duplicateAgentAction).mockRejectedValue(new Error("Failed to fetch"));
+    const user = userEvent.setup({ delay: null });
+    render(<AgentRowMenu agent={agente(false)} />);
+    const invalidar = vi.spyOn(queryClient, "invalidateQueries");
+
+    await user.click(screen.getByRole("button", { name: "Menu de ações" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Duplicar" }));
+
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(toast.error).toHaveBeenCalledWith("Não foi possível duplicar o agente.", {
+      description: "Failed to fetch",
+    });
+    expect(invalidar).not.toHaveBeenCalled();
+  });
+
+  it("pausar que lança diz que foi pausar, não outra ação", async () => {
+    vi.mocked(pauseAgentAction).mockRejectedValue(new Error("Servidor indisponível"));
+    const user = userEvent.setup({ delay: null });
+    render(<AgentRowMenu agent={agente(false)} />);
+
+    await user.click(screen.getByRole("button", { name: "Menu de ações" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Pausar" }));
+
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(toast.error).toHaveBeenCalledWith("Não foi possível pausar o agente.", {
+      description: "Servidor indisponível",
+    });
+  });
+
+  it("arquivar que lança algo sem mensagem não inventa causa", async () => {
+    vi.mocked(archiveAgentAction).mockRejectedValue("sem forma de erro");
+    const { user, arquivar } = await abreMenu(false);
+
+    await user.click(arquivar);
+    await user.click(await screen.findByRole("button", { name: "Arquivar" }));
+
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(toast.error).toHaveBeenCalledWith("Não foi possível arquivar o agente.", {
+      description: undefined,
+    });
   });
 });

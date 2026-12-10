@@ -3434,6 +3434,10 @@ export const DICIONARIO: Traducoes = {
   "Agente arquivado.": { es: "Agente archivado." },
   Falha: { es: "Error" },
   "Erro ao executar ação.": { es: "Error al ejecutar la acción." },
+  "Não foi possível duplicar o agente.": { es: "No se pudo duplicar el agente." },
+  "Não foi possível reativar o agente.": { es: "No se pudo reanudar el agente." },
+  "Não foi possível pausar o agente.": { es: "No se pudo pausar el agente." },
+  "Não foi possível arquivar o agente.": { es: "No se pudo archivar el agente." },
   "O agente padrão da organização não pode ser arquivado.": {
     es: "El agente predeterminado de la organización no se puede archivar.",
   },
