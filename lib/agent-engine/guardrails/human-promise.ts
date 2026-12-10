@@ -78,7 +78,11 @@ const gap = (n: number): string => `[^.!?\\n]{0,${n}}?`;
 function buildPatternsDaAcao(target: string): RegExp[] {
   return [
     // (1a) encaminhar/passar/acionar/... → alvo humano: "encaminhar pro setor", "acionar o responsavel".
-    new RegExp(`\\b(?:encaminh|repass|transfer|acion|escal|direcion|pass|cham)\\w*${gap(20)}\\b${target}\\b`),
+    //      Não casa com "quem" logo antes do verbo (#14 do fork): "quem passa o preço é a
+    //      equipe, quer que eu chame?" DESCREVE o papel da equipe e oferece chamar — o
+    //      sujeito do verbo é a equipe, não a IA. A promessa "quem resolve é o time" é a
+    //      regra (2b), com verbos de resolução, e não passa por aqui.
+    new RegExp(`(?<!\\bquem\\s+)\\b(?:encaminh|repass|transfer|acion|escal|direcion|pass|cham)\\w*${gap(20)}\\b${target}\\b`),
     // (1a-bis) mesmo verbo de encaminhamento, mas o ALVO é retomado por PRONOME (eles/elas)
     // em vez do substantivo — achado na prova E2E da Wave 7 real: "já passo o pedido pra
     // eles resolverem" escapava (1a) porque "eles" não é TARGET). Exige um verbo de
@@ -93,6 +97,17 @@ function buildPatternsDaAcao(target: string): RegExp[] {
     new RegExp(`\\b(?:verific|fal|confer|confirm|consult|alinh|valid|chec)\\w*${gap(15)}\\bcom\\b${gap(15)}\\b${target}\\b`),
     // (1c) pedir/solicitar pra/ao alvo humano: "vou pedir pra equipe liberar".
     new RegExp(`\\b(?:ped|solicit)\\w*${gap(12)}\\b(?:pra|para|pro|ao|aos|a|as|com)\\b${gap(10)}\\b${target}\\b`),
+    // (1c-bis) o mesmo pedido a UMA PESSOA do grupo (#14 do fork): "já pedi pra alguém
+    //      da equipe te passar o valor" escapava de (1c) porque " alguem da " tem 11
+    //      caracteres e a lacuna é 10. A lacuna NÃO foi alargada ("vou pedir para você
+    //      aguardar enquanto a equipe…" segue fora): só o partitivo entra. A OFERTA
+    //      ("posso pedir para alguém do time te ligar?", #3725) fica de fora pelo
+    //      modal antes do verbo — a isenção de consentimento não a alcança.
+    new RegExp(
+      `(?<!\\b(?:posso|podemos|quer que eu|prefere que eu|gostaria que eu)\\s+)` +
+        `\\b(?:ped|solicit)\\w*${gap(12)}\\b(?:pra|para|pro|ao|aos|a|as|com)\\s+` +
+        `(?:alguem|uma pessoa|um membro|uma colega|um colega|um|uma)\\s+d[aeo]s?\\b${gap(10)}\\b${target}\\b`,
+    ),
     // (2b) "quem resolve/cuida ... e o nosso time": "isso quem resolve e o nosso time".
     new RegExp(
       `\\bquem\\b${gap(15)}\\b(?:resolv|cuid|respond|decid|aprov|liber|atend)\\w*${gap(20)}` +
