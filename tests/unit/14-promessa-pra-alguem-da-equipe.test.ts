@@ -97,6 +97,8 @@ describe("#14 — promessa de chamar a equipe sem passagem, com casos desligados
     "Vou pedir para alguém do setor financeiro te responder.",
     "Vou pedir pra uma pessoa da nossa equipe verificar.",
     "Solicitei a um dos atendentes que veja isso.",
+    // "peço" (presente, 1ª pessoa) é ação da IA; "peça" (subjuntivo) é a oferta abaixo
+    "Já peço pra alguém da equipe te passar o valor.",
     "Vou chamar a equipe.",
     "Vou chamar alguém da equipe pra te ajudar.",
   ])("promessa de passagem é vetada sem a passagem: %s", (frase) => {
@@ -134,8 +136,10 @@ describe("#14 — citar a equipe sem prometer ação não dispara", () => {
     "Quem encaminha o orçamento é o setor comercial, posso te ajudar com outra coisa?",
     // o partitivo NÃO alarga a lacuna: o cliente, não a equipe, é quem recebe o pedido
     "Vou pedir para você aguardar um pouco enquanto a equipe abre a loja.",
-    // OFERTA com o partitivo continua oferta (#3725)
-    "Quer que eu peça pra alguém da equipe te ligar amanhã?",
+    // OFERTA com o partitivo continua oferta (#3725), também com "já"/"também"
+    // entre o modal e o verbo — as duas saíam na main
+    "Posso já pedir pra alguém da equipe te ligar?",
+    "Se preferir, posso também pedir para alguém da equipe te ligar.",
   ])("não dispara: %s", (frase) => {
     expect(detectHumanHandoffPromise(frase)).toBe(false);
     expect(turno(frase, false)).toEqual({ pass: true });

@@ -102,10 +102,13 @@ function buildPatternsDaAcao(target: string): RegExp[] {
     //      caracteres e a lacuna é 10. A lacuna NÃO foi alargada ("vou pedir para você
     //      aguardar enquanto a equipe…" segue fora): só o partitivo entra. A OFERTA
     //      ("posso pedir para alguém do time te ligar?", #3725) fica de fora pelo
-    //      modal antes do verbo — a isenção de consentimento não a alcança.
+    //      modal antes do verbo — a isenção de consentimento não a alcança —, também
+    //      com "já"/"também" no meio ("posso já pedir…", "posso também pedir…").
+    //      "peço" (1ª pessoa do presente) é ação; "peça" (subjuntivo) fica fora: é
+    //      a oferta "quer que eu peça…".
     new RegExp(
-      `(?<!\\b(?:posso|podemos|quer que eu|prefere que eu|gostaria que eu)\\s+)` +
-        `\\b(?:ped|solicit)\\w*${gap(12)}\\b(?:pra|para|pro|ao|aos|a|as|com)\\s+` +
+      `(?<!\\b(?:posso|podemos|quer que eu|prefere que eu|gostaria que eu)\\s+(?:(?:ja|tambem)\\s+)?)` +
+        `\\b(?:(?:ped|solicit)\\w*|peco\\b)${gap(12)}\\b(?:pra|para|pro|ao|aos|a|as|com)\\s+` +
         `(?:alguem|uma pessoa|um membro|uma colega|um colega|um|uma)\\s+d[aeo]s?\\b${gap(10)}\\b${target}\\b`,
     ),
     // (2b) "quem resolve/cuida ... e o nosso time": "isso quem resolve e o nosso time".
