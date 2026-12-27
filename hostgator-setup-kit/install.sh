@@ -18,7 +18,7 @@ set -euo pipefail
 # de qualquer 'cd' (step 2 pode entrar num repo clonado à parte).
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
-REPO_URL="${REPO_URL:-https://github.com/melgarafael/DeskcommCRM.git}"
+REPO_URL="${REPO_URL:-https://github.com/resdasilva/DeskcommCRM.git}"
 # Duas constantes, de propósito com nomes que não se confundem: quem travou
 # recebe SEMPRE a gratuita (ajuda, não página de vendas); a paga só aparece, dita
 # como paga, no fim feliz. O comecar.sh tem a gêmea da gratuita. Link repetido
