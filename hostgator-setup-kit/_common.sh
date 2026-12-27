@@ -81,6 +81,31 @@ waha_pin_antigo_do_kit() {  # waha_pin_antigo_do_kit <WAHA_IMAGE do .env> → 0 
   return 1
 }
 
+# O padrão do WAHA que o `enter_project` exportou veio do kit que estava no
+# disco quando ele rodou. No `update.sh` esse é o kit da versão de ORIGEM: ele
+# roda antes do checkout, e a releitura do kit depois do checkout não reavalia
+# variável já exportada. Com `WAHA_IMAGE` fora do `.env`, o Compose preferia
+# esse ambiente ao padrão do compose novo, e o WAHA era recriado na imagem
+# velha (#5975, v1.124.0 → v1.143.0 em x86_64).
+#
+# Troca SÓ no ambiente, nunca no `.env`, e só quando o valor exportado é um
+# padrão do kit: a marca `WAHA_IMAGE_PADRAO_DO_KIT` (de um `enter_project` a
+# partir deste conserto) ou, para kits de antes dela, um pin de
+# `waha_pin_antigo_do_kit`. A escolha do operador — no `.env` ou exportada à
+# mão — fica como está.
+reavaliar_waha_padrao_no_ambiente() {  # reavaliar_waha_padrao_no_ambiente <envfile>
+  local no_env
+  no_env="$(sed -n 's/^WAHA_IMAGE=//p' "${1:-.env}" 2>/dev/null | tail -1 | tr -d "\"'")"
+  [ -z "$no_env" ] || return 0
+  if [ -z "${WAHA_IMAGE:-}" ] \
+     || [ "${WAHA_IMAGE}" = "${WAHA_IMAGE_PADRAO_DO_KIT:-}" ] \
+     || waha_pin_antigo_do_kit "$WAHA_IMAGE"; then
+    WAHA_IMAGE="$(imagem_waha_padrao_para_host)"
+    WAHA_IMAGE_PADRAO_DO_KIT="$WAHA_IMAGE"
+    export WAHA_IMAGE WAHA_IMAGE_PADRAO_DO_KIT
+  fi
+}
+
 # ── JÁ EXISTE UMA INSTALAÇÃO REAL AQUI? (#1266, corrigido pelo #1778) ───────
 #
 # A guarda do #1042 vivia no TOPO dos dois scripts, e por isso matava antes de
@@ -617,6 +642,35 @@ sincronizar_signup_mode_do_gotrue() {
   return 0
 }
 
+# ── O GoTrue conta as tentativas de senha e de segundo fator ────────────────
+#
+# Liga os dois ganchos do `supabase-single-server.override.yml` quando a função
+# (migration 9791) está no banco e o papel do GoTrue pode executá-la, e desliga
+# quando não está: gancho sem função é 500 em todo login. Por isso a chamada vem
+# sempre DEPOIS do baseline ou do restore. Banco que não respondeu não muda nada.
+# Só reinicia o auth quando o valor mudou; se o reinício falhar, o valor volta e
+# a próxima chamada tenta de novo.
+SONDA_DO_LIMITE_DE_TENTATIVAS="select to_regclass('public.auth_tentativas') is not null
+  and has_schema_privilege('supabase_auth_admin', 'public', 'usage')
+  and coalesce(has_function_privilege('supabase_auth_admin',
+    to_regprocedure('public.fn_limite_de_tentativas_do_auth(jsonb)')::oid, 'execute'), false)"
+sincronizar_limite_de_tentativas_do_gotrue() {
+  local env_sb alvo atual
+  [ "${SINGLE_SERVER:-0}" = "1" ] || return 0
+  env_sb="$(dir_do_supabase)/.env"
+  [ -f "$env_sb" ] || return 0
+  alvo="$(psql_run -tA -c "$SONDA_DO_LIMITE_DE_TENTATIVAS" 2>/dev/null)" || return 0
+  case "$alvo" in t) alvo=true ;; f) alvo=false ;; *) return 0 ;; esac
+  atual="$(valor_do_env "$env_sb" LIMITE_DE_TENTATIVAS_NO_AUTH)"
+  [ "${atual:-false}" = "$alvo" ] && return 0
+  set_env_var "$env_sb" LIMITE_DE_TENTATIVAS_NO_AUTH "$alvo"
+  if ! dc_supabase up -d --no-deps auth >/dev/null 2>&1; then
+    set_env_var "$env_sb" LIMITE_DE_TENTATIVAS_NO_AUTH "${atual:-false}"
+    c_ylw "$(t "⚠ Não consegui reiniciar o auth do Supabase com o limite de tentativas de login.")"
+  fi
+  return 0
+}
+
 # ── E-mails de acesso: o GoTrue busca o MOLDE no app (#2109) ────────────────
 #
 # O molde padrão do GoTrue linka para `/auth/v1/verify`, e o clique em "esqueci
@@ -653,13 +707,21 @@ BASE_INTERNA_DO_APP="http://app:3000"
 # de `GOTRUE_MAILER_SUBJECTS_*`, e quem grava essa chave é este kit. Enquanto
 # ela era português fixo, uma instalação em espanhol recebia « Confirma tu
 # correo » no corpo e « Confirme seu e-mail » na caixa de entrada — meio e-mail
-# traduzido, que é o defeito relatado na issue.
+# traduzido, que é o defeito relatado na issue. O mesmo valia para o inglês
+# (#6284): `idioma_da_instalacao` e o `case` do assunto não conheciam `en` e
+# tudo o que não era `es` caía em português.
 idioma_da_instalacao() {  # idioma_da_instalacao [.env do app]
   local env_app="${1:-${PROJECT_DIR:-$PWD}/.env}" valor
   valor="$(valor_do_env "$env_app" APP_LOCALE)"
   case "$valor" in
     es|es-*) printf 'es' ;;
     2)       printf 'es' ;;
+    en|en-*) printf 'en' ;;
+    3)       printf 'en' ;;
+    fr|fr-*) printf 'fr' ;;
+    4)       printf 'fr' ;;
+    uk|uk-*) printf 'uk' ;;
+    5)       printf 'uk' ;;
     *)       printf 'pt-BR' ;;
   esac
 }
@@ -673,8 +735,14 @@ assunto_do_email_de_acesso() {  # assunto_do_email_de_acesso <confirmation|recov
   local modelo="$1" idioma="$2" marca="${3:-}" frase
   case "$modelo:$idioma" in
     confirmation:es) frase="Confirma tu correo" ;;
+    confirmation:en) frase="Confirm your email" ;;
+    confirmation:fr) frase="Confirmez votre e-mail" ;;
+    confirmation:uk) frase="Підтвердьте e-mail" ;;
     confirmation:*)  frase="Confirme seu e-mail" ;;
     recovery:es)     frase="Restablecer tu contraseña" ;;
+    recovery:en)     frase="Reset your password" ;;
+    recovery:fr)     frase="Réinitialiser votre mot de passe" ;;
+    recovery:uk)     frase="Скинути пароль" ;;
     recovery:*)      frase="Redefinir sua senha" ;;
     *) return 1 ;;
   esac
@@ -720,8 +788,8 @@ gravar_modelos_do_gotrue() {  # gravar_modelos_do_gotrue <.env do Supabase> <htt
   # O IDIOMA segue o `.env` do app (#4302): corpo em espanhol com assunto em
   # português é o meio-e-mail que a issue descreve. A única exceção ao "valor
   # presente manda" é a semente que este próprio kit gravou em português antes
-  # deste conserto: numa instalação hoje em espanhol ela é reescrita, e o que o
-  # operador digitou (qualquer outro texto) continua intocado.
+  # deste conserto: numa instalação hoje em outro idioma ela é reescrita,
+  # e o que o operador digitou (qualquer outro texto) continua intocado.
   idioma="$(idioma_da_instalacao "$env_app")"
   for chave in GOTRUE_MAILER_SUBJECTS_CONFIRMATION GOTRUE_MAILER_SUBJECTS_RECOVERY; do
     case "$chave" in
@@ -732,7 +800,7 @@ gravar_modelos_do_gotrue() {  # gravar_modelos_do_gotrue <.env do Supabase> <htt
     semente_pt="$(assunto_do_email_de_acesso "$modelo" pt-BR)"
     atual="$(valor_do_env "$env_sb" "$chave")"
     if [ -n "$atual" ]; then
-      if [ "$idioma" = "es" ] && [ "$atual" = "$semente_pt" ]; then
+      if [ "$idioma" != "pt-BR" ] && [ "$atual" = "$semente_pt" ]; then
         set_env_var "$env_sb" "$chave" "$semente"
       fi
       continue
@@ -807,6 +875,44 @@ AVISO
   esac
 }
 
+# ── O pedido da estrela, UMA vez por instalação ─────────────────────────────
+# Quem instala por `curl | bash` ou `git clone` nunca passa pela página do
+# repositório, onde fica o botão. Sai no fim do install.sh e, para quem instalou
+# antes de o pedido existir, na primeira atualização limpa feita pelo terminal;
+# o marcador nasce junto com o texto, e daí em diante nenhum dos dois repete.
+# O link vai para docs/obrigado.md, e não para a raiz: o caminho dela aparece
+# com contagem de únicos no tráfego do repositório, e é o único número público
+# de quantas pessoas chegaram ao fim de uma instalação.
+MARCA_ESTRELA_NOME=".deskcomm-estrela-pedida"
+pedido_de_estrela() {  # pedido_de_estrela <instalacao|atualizacao>
+  local marca="${PROJECT_DIR:-$PWD}/$MARCA_ESTRELA_NOME"
+  local url="https://github.com/melgarafael/DeskcommCRM/blob/main/docs/obrigado.md"
+  [ -e "$marca" ] && return 0
+  if [ "${1:-}" = atualizacao ]; then
+    cat <<ESTRELA
+
+  ⭐ Tudo no ar. Se o DeskcommCRM está te servindo, deixe uma estrela no
+     GitHub (entre na sua conta e clique em Star, no topo da página):
+     ${url}
+     Este aviso aparece só uma vez.
+ESTRELA
+  else
+    cat <<ESTRELA
+
+$(c_grn "  ─── $(t "Uma ajuda de 10 segundos") ────────────────────────────")
+
+  $(t "O DeskcommCRM é gratuito e aberto. Quando o CRM abrir aí, deixe uma")
+  $(t "estrela no GitHub: abra o link abaixo, entre na sua conta (criar é")
+  $(t "grátis) e clique em ☆ Star, no topo da página.")
+  $(t "A estrela faz o projeto aparecer para mais gente. Não muda nada na")
+  $(t "sua instalação e não custa nada.")
+
+       ${url}
+ESTRELA
+  fi
+  : > "$marca" 2>/dev/null || true
+}
+
 # ── O update.sh leva o Supabase até a versão pinada ──────────────────────────
 #
 # O `update.sh` oficial do Supabase faz o merge de três vias dos arquivos dele
@@ -839,7 +945,17 @@ atualizar_supabase_single_server() {
   # motivo do #1653 logo abaixo. Antes do `up -d --wait`: o compose recria o
   # auth com o ambiente novo, sem reinício à parte.
   gravar_modelos_do_gotrue "$dir/.env" "$BASE_INTERNA_DO_APP" "${PROJECT_DIR:-$PWD}/.env"
-  dc_supabase up -d --wait || return 1
+  if acesso_pendente || api_parada; then
+    # A API do banco fica de fora até o acesso conferir. ponytail: as três peças
+    # voltam depois com `docker start`, na imagem que já tinham; se a versão do
+    # Supabase mudou aqui, é a próxima atualização que as recria.
+    local servicos
+    servicos="$(dc_supabase config --services | grep -vxE 'rest|studio|realtime')" || return 1
+    # shellcheck disable=SC2086
+    dc_supabase up -d --no-deps --wait $servicos || return 1
+  else
+    dc_supabase up -d --wait || return 1
+  fi
   # #1653 — a sincronização do modo de cadastro mora AQUI, no corpo desta
   # função, e não numa linha do update.sh. Na atualização que traz este
   # conserto, quem executa é o update.sh ANTIGO: o bash segue lendo o arquivo
@@ -897,14 +1013,24 @@ volume_waha_data() {
   printf '%s' "$(nome_do_projeto_atual)_waha-data"
 }
 
-# O `.tgz` de um volume VAZIO tem ~87 bytes, uma entrada só (`.`) e o `tar` SAI
-# COM ZERO. Quem decide se o snapshot presta é o CONTEÚDO, não o código de saída
-# dele: contar as entradas além da raiz é o que separa um backup de verdade do
-# volume errado — a diferença que só aparecia no dia do restore.
-tar_tem_sessao() {  # tar_tem_sessao <arquivo.tgz>
+# Read and validate the entire gzip stream and its tar structure in one pass.
+# As in the restore preflight, drain padding after tar reaches its end marker
+# so gunzip checks the CRC without reporting a SIGPIPE on a valid archive.
+listar_snapshot() {  # listar_snapshot <arquivo.tgz>
+  gunzip -c "$1" 2>/dev/null | (
+    rc_tar=0
+    tar tf - 2>/dev/null || rc_tar=$?
+    cat >/dev/null || exit 1
+    exit "$rc_tar"
+  )
+}
+
+# A valid empty volume contains only the root directory. Distinguish it from
+# a corrupt archive whose listing still includes one or more session names.
+tar_tem_sessao() {  # tar_tem_sessao <arquivo.tgz> → 0 nonempty, 1 empty, 2 invalid
   local itens
-  itens="$(tar tzf "$1" 2>/dev/null | grep -cvxE '\./?$' || true)"
-  [ "${itens:-0}" -gt 0 ]
+  itens="$(listar_snapshot "$1" | awk '$0 !~ /^\.\/?$/ { n++ } END { print n+0 }')" || return 2
+  [ "$itens" -gt 0 ]
 }
 
 # ── QUEM FALA COM O BANCO E PODE SER PARADO ──────────────────────────────────
@@ -1010,14 +1136,190 @@ veredito_da_imagem_do_app() {  # veredito_da_imagem_do_app <versão alvo> <vers�
   fi
 }
 
+# ── O cadeado de quem mexe no banco: `.update.lock` ─────────────────────────
+#
+# Um só para o `agent.sh`, o `update.sh` e o `restore.sh`. Por que ele existe, por
+# que é tomado antes de tudo e por que ninguém o solta à mão: cabeçalho do
+# `update.sh`.
+# Preserva o valor: o update.sh relê este arquivo depois do checkout, já com o
+# cadeado na mão.
+TRAVA_PROPRIA="${TRAVA_PROPRIA:-}"
+# O descritor já aberto aponta para o NOSSO `.update.lock`? `exec 8>&N` falha
+# quando o fd está fechado, e é assim que "herdado" se distingue de "não
+# existe". O `readlink` cobre o caso de quem chama o update.sh de dentro de um
+# processo que já segura o cadeado sem declarar o fd (o `agent.sh` declara).
+trava_herdada() {  # imprime o número do fd herdado; 1 quando não há
+  local fd="${DESKCOMM_UPDATE_LOCK_FD:-9}" alvo aponta
+  ( exec 8>&"$fd" ) 2>/dev/null || return 1
+  if [ -n "${DESKCOMM_UPDATE_LOCK_FD:-}" ]; then printf '%s' "$fd"; return 0; fi
+  alvo="$(readlink -f "$PROJECT_DIR/.update.lock" 2>/dev/null || printf '%s' "$PROJECT_DIR/.update.lock")"
+  aponta="$(readlink -f "/proc/self/fd/$fd" 2>/dev/null || true)"
+  [ -n "$aponta" ] && [ "$aponta" = "$alvo" ] || return 1
+  printf '%s' "$fd"
+}
+tomar_trava_de_atualizacao() {  # 1 = outro processo está com ele; quem chama decide como sair
+  local fd="" alvo="$PROJECT_DIR/.update.lock"
+  if ! command -v flock >/dev/null 2>&1; then
+    # Host sem util-linux (o kit não instala pacote nenhum): seguir como antes é
+    # melhor que inventar uma recusa que o operador não consegue resolver — e o
+    # `agent.sh` já sai sem o flock, então a corrida do painel não existe por
+    # esse caminho.
+    c_ylw "⚠ O comando 'flock' não existe neste servidor: sigo SEM o cadeado que impede duas atualizações ao mesmo tempo. Não clique em \"Atualizar agora\" no painel enquanto esta estiver rodando."
+    return 0
+  fi
+  if fd="$(trava_herdada)"; then
+    # Trava herdada do agent.sh: o cadeado já é desta execução. `flock -n` aqui
+    # só CONFIRMA — falhar significa que o fd herdado não é dono de nada e
+    # outro processo é, o que é a mesma corrida que a trava própria barra.
+    flock -n "$fd" || return 1
+    DESKCOMM_UPDATE_LOCK_FD="$fd"; export DESKCOMM_UPDATE_LOCK_FD
+    return 0
+  fi
+  # `||` explícito: quem chama testa o retorno, e aí o `set -e` não vale aqui dentro.
+  exec 9>"$alvo" || die "Não consegui abrir o cadeado $alvo (disco cheio ou sem permissão?): nada foi alterado."
+  # `-n` e não bloqueante: quem não pegou SAI. Ficar na fila faria a segunda
+  # atualização rodar logo depois da primeira, aplicando um baseline que já não
+  # precisa e reiniciando o app de novo, sem ninguém ter pedido.
+  if ! flock -n 9; then
+    exec 9>&-
+    return 1
+  fi
+  TRAVA_PROPRIA=1
+  DESKCOMM_UPDATE_LOCK_FD=9; export DESKCOMM_UPDATE_LOCK_FD
+}
+
+# ── O ACESSO AINDA NÃO CONFERIDO DEIXA MARCA ─────────────────────────────────
+#
+# O restore.sh grava este arquivo antes de carregar o dump e o apaga quando as
+# regras de acesso do banco conferem. Enquanto ele existe, nada do kit religa o
+# app, o worker, o scheduler nem a API do banco; quem conclui é o próprio
+# restore.sh ou um `update.sh --force`. Precisa ser arquivo, e não variável:
+# quem termina o serviço é outra execução, e é aqui que ela descobre o que
+# religar (`docker ps` não lista o que está parado).
+#
+# Ela vale enquanto existir, qualquer que seja a conexão do .env: quem a tira é
+# a conferência, feita no banco que o .env aponta, e é esse o banco que o CRM usa.
+# Só a API é de UM banco, e por isso só volta quando ELE é o conferido. Se o CRM
+# segue em outro banco, a marca da API (mesmo formato, sufixo -api) guarda as peças
+# que ficaram desligadas até a conferência fechar no banco delas.
+#
+#   linha 1 → o endereço do banco (servidor, porta e base), sem conta nem senha;
+#   linha 2 → a identidade que o próprio Postgres informa;
+#   linha 3 → os serviços do CRM que estavam no ar;
+#   demais  → os contêineres da API do banco que foram parados.
+arquivo_do_acesso_pendente() { printf '%s/.deskcomm-acesso-pendente' "${PROJECT_DIR:-$PWD}"; }
+acesso_pendente() { [ -f "$(arquivo_do_acesso_pendente)" ]; }
+endereco_do_banco() { url_do_schema | sed -E 's#^[^:/]+://(.*@)?##; s#[?].*$##'; }
+# A conta, o endereço e a porta mudam (pooler, conexão direta) e o banco é o mesmo.
+identidade_do_banco() {
+  pg_container postgres:17-alpine psql "$(url_do_schema)" -tA -c "/*id-do-banco*/
+    select system_identifier || '/' || current_database() from pg_control_system()" </dev/null 2>/dev/null || true
+}
+# ponytail: uma marca de API por servidor, que é quantas o kit sobe.
+arquivo_da_api_parada() { printf '%s-api' "$(arquivo_do_acesso_pendente)"; }
+api_parada() { [ -f "$(arquivo_da_api_parada)" ]; }
+marca_deste_banco() {  # marca_deste_banco <marca> — é do banco que o .env aponta agora?
+  local id
+  [ "$(sed -n 1p "$1")" = "$(endereco_do_banco)" ] && return 0
+  id="$(sed -n 2p "$1")"
+  [ -n "$id" ] && [ "$id" = "$(identidade_do_banco)" ]
+}
+# As peças da API que as marcas guardam, só se são do banco que o .env aponta agora.
+# De outro banco, elas seguem desligadas: lá a conferência não fechou.
+pecas_do_acesso_pendente() {
+  local marca
+  for marca in "$(arquivo_do_acesso_pendente)" "$(arquivo_da_api_parada)"; do
+    if [ -f "$marca" ] && marca_deste_banco "$marca"; then tail -n +4 "$marca"; fi
+  done
+}
+# A marca vai sair ou dar lugar a outra: as peças dela que são de outro banco ficam
+# na marca da API, para seguirem desligadas.
+guardar_api_de_outro_banco() {
+  local marca; marca="$(arquivo_do_acesso_pendente)"
+  if [ -f "$marca" ] && [ -n "$(tail -n +4 "$marca")" ] && ! marca_deste_banco "$marca"; then
+    cp -f "$marca" "$(arquivo_da_api_parada)"
+  fi
+}
+# Troca o arquivo de uma vez: uma escrita que falha não estraga a marca anterior.
+marcar_acesso_pendente() {  # marcar_acesso_pendente <serviços do CRM que estavam no ar>
+  local marca; marca="$(arquivo_do_acesso_pendente)"
+  guardar_api_de_outro_banco || return 1
+  # shellcheck disable=SC2086
+  if printf '%s\n' "$(endereco_do_banco)" "$(identidade_do_banco)" "$1" $PARADOS > "$marca.novo" \
+     && mv -f "$marca.novo" "$marca"; then return 0; fi
+  rm -f "$marca.novo"
+  return 1
+}
+# Só para quem acabou de fechar a conferência no banco que o .env aponta.
+acesso_concluido() {
+  local api; api="$(arquivo_da_api_parada)"
+  if [ -f "$api" ] && marca_deste_banco "$api"; then rm -f "$api" || return 1; fi
+  guardar_api_de_outro_banco || return 1
+  rm -f "$(arquivo_do_acesso_pendente)"
+}
+
+# O que fazer com o sistema desligado por uma restauração sem conferência. `dados`
+# (os dados entraram) ou `meio` (a carga parou); sem saber qual, mostra os dois.
+avisar_sistema_desligado() {  # avisar_sistema_desligado [dados|meio]
+  local versao
+  versao="$(git -C "${PROJECT_DIR:-$PWD}" describe --tags --exact-match HEAD 2>/dev/null || printf '<a versão instalada, ex.: v1.2.3>')"
+  c_red "⛔ O SISTEMA ESTÁ DESLIGADO DE PROPÓSITO: o app, o worker, o scheduler e a API do banco ficam parados"
+  c_red "   até as regras de acesso do banco conferirem. Não ligue nada à mão."
+  [ -z "${NUVEM:-}" ] || c_red "   No painel do Supabase, mantenha a Data API desligada até aparecer \"✓ banco atualizado\"."
+  if [ "${1:-}" != meio ]; then
+    [ -n "${1:-}" ] || c_ylw "  Se o restore.sh disse que os dados já estão no banco:"
+    c_ylw "  Os dados já estão no banco: não rode o restore.sh de novo."
+    c_ylw "  1. Confira se o banco está no ar e se a conexão do .env é a do dono dele."
+    c_ylw "  2. Rode:  bash hostgator-setup-kit/update.sh --to $versao --force"
+    c_ylw "     Ele reaplica as regras de acesso, confere e liga o sistema sozinho."
+    c_ylw "  3. Se o erro voltar, guarde o arquivo .deskcomm-banco.log desta pasta e peça ajuda."
+  fi
+  if [ "${1:-}" != dados ]; then
+    [ -n "${1:-}" ] || c_ylw "  Se o restore.sh disse que parou no meio:"
+    c_ylw "  A restauração parou no meio, e este banco está incompleto. Para seguir, escolha um:"
+    c_ylw "  - Tentar de novo: prepare um banco vazio e rode o restore.sh nele. Ele liga o sistema ao terminar."
+    c_ylw "  - Desistir: aponte o .env para o banco que você usava e rode"
+    c_ylw "      bash hostgator-setup-kit/update.sh --to $versao --force"
+  fi
+}
+# Para os instaladores, antes de qualquer efeito: eles sobem o app e a API.
+recusar_instalacao_com_acesso_pendente() {
+  if acesso_pendente; then
+    avisar_sistema_desligado
+    die "Instalação interrompida: nada foi alterado."
+  fi
+}
+
+# Quem do CRM está no ar, pelos rótulos que o compose grava em cada contêiner.
+crm_no_ar() {
+  docker ps --filter "label=com.docker.compose.project=$(nome_do_projeto_atual)" \
+    --format '{{.Label "com.docker.compose.service"}}' 2>/dev/null \
+    | grep -xE 'app|worker|scheduler' | sort -u || true
+}
+
 pausar_o_que_fala_com_o_banco() {
   PARADOS="$(supabase_local_containers)"
+  API_DE_OUTRO_BANCO=""
+  if acesso_pendente || api_parada; then
+    PARADOS="$(printf '%s\n' "$PARADOS" "$(pecas_do_acesso_pendente)" | sed '/^$/d' | sort -u)"
+  fi
+  if acesso_pendente; then
+    API_DE_OUTRO_BANCO="$(tail -n +4 "$(arquivo_do_acesso_pendente)" | grep -vxF -- "${PARADOS:--}" | tr '\n' ' ' || true)"
+  fi
   c_ylw "$(t "Pausando o sistema para mexer no banco com segurança.")"
   dc stop app worker scheduler >/dev/null 2>&1 || true
   if [ -n "$PARADOS" ]; then
     # shellcheck disable=SC2086
     docker stop $PARADOS >/dev/null 2>&1 || true
   fi
+}
+
+avisar_api_de_outro_banco() {
+  [ -n "${API_DE_OUTRO_BANCO:-}" ] || return 0
+  c_ylw "⚠ A API do banco em que a restauração não terminou segue desligada: $API_DE_OUTRO_BANCO"
+  c_ylw "  Não a ligue à mão. Para voltar a usar aquele banco, aponte o .env para ele, conclua a restauração e rode"
+  c_ylw "  o update.sh com --force: ele confere as regras de acesso e a liga."
+  API_DE_OUTRO_BANCO=""
 }
 
 # ── O BANCO RELIGA ASSIM QUE O BANCO TERMINA ─────────────────────────────────
@@ -1036,6 +1338,15 @@ pausar_o_que_fala_com_o_banco() {
 # chamada que reclamasse faria TODA atualizacao bem-sucedida terminar com um
 # alarme falso.
 religar_o_supabase() {
+  if acesso_pendente; then return 0; fi
+  if api_parada; then
+    local da_api sem_ela
+    da_api="$(tail -n +4 "$(arquivo_da_api_parada)")"
+    sem_ela="$(printf '%s\n' "${PARADOS:-}" | grep -vxF -- "$da_api" || true)"
+    [ "$sem_ela" = "${PARADOS:-}" ] || API_DE_OUTRO_BANCO="$(printf '%s' "$da_api" | tr '\n' ' ')"
+    PARADOS="$sem_ela"
+  fi
+  avisar_api_de_outro_banco
   if [ -n "${PARADOS:-}" ]; then
     # ── A VOLTA DEIXA DE SER MUDA ────────────────────────────────────────────
     #
@@ -1075,6 +1386,10 @@ religar_o_supabase() {
       c_ylw "$(t "   Para subir à mão:  docker start {1}" "$ainda_fora")"
     fi
     PARADOS=""
+    # Aqui, e não numa linha do update.sh, pelo motivo do #1653: a atualização
+    # que traz isto é executada pelo update.sh anterior, que relê este arquivo e
+    # chama esta função logo depois do baseline.
+    sincronizar_limite_de_tentativas_do_gotrue
   fi
 }
 
@@ -1093,6 +1408,14 @@ restaurar_servicos() {
   # desarmado) — e também é no-op em qualquer outro script do kit, que não
   # arma nada.
   restaurar_versao_anterior
+  if acesso_pendente; then
+    c_red "   O sistema segue DESLIGADO de propósito, inclusive a API do banco: as regras de acesso do banco ainda não foram conferidas."
+    c_ylw "   Resolva o que está acima e repita o update.sh com --force: ele confere e liga tudo sozinho."
+    # Desligado de propósito não é queda: o agente do host não pode "voltar" por isso.
+    vigia_encerrar
+    diagnostico_de_atualizacao "$rc_da_execucao"
+    return 0
+  fi
   # ⛔ O CRM NÃO VOLTA AO AR COM REGRA DE ISOLAMENTO FALTANDO.
   #
   # Um CRM fora do ar é um problema visível que alguém resolve em minutos. Um
@@ -1682,6 +2005,7 @@ baixar_imagens_da_versao() {  # baixar_imagens_da_versao <envfile> <versão alvo
        || waha_pin_antigo_do_kit "$waha_atual"; then
       WAHA_IMAGE="$(imagem_waha_padrao_para_host)"; export WAHA_IMAGE
     fi
+    reavaliar_waha_padrao_no_ambiente "$envfile"
     if [ -z "${WAHA_PULL_POLICY:-}" ]; then
       WAHA_PULL_POLICY="$(politica_de_pull_do_waha "${WAHA_IMAGE:-$(imagem_waha_padrao_para_host)}")"
       export WAHA_PULL_POLICY
@@ -2352,7 +2676,7 @@ step()  { printf '\n'; paint 1 "▶ $*"; UPDATE_ETAPA="$*"; }
 resposta_sim() {
   local r
   r="$(printf '%s' "${1:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-  case "$r" in s|sim|si|sí|sÍ|y|yes) return 0;; *) return 1;; esac
+  case "$r" in s|sim|si|sí|sÍ|y|yes|т|Т|так|Так|ТАК) return 0;; *) return 1;; esac
 }
 
 # Saúde do app pela rota que ele responde de verdade, não pela porta. A porta
@@ -2650,7 +2974,10 @@ enter_project() {
   load_env .env
   if [ -z "${WAHA_IMAGE:-}" ]; then
     WAHA_IMAGE="$(imagem_waha_padrao_para_host)"
-    export WAHA_IMAGE
+    # A marca de que este valor é o padrão DESTE kit, e não uma escolha: é por
+    # ela que `reavaliar_waha_padrao_no_ambiente` o troca depois do checkout.
+    WAHA_IMAGE_PADRAO_DO_KIT="$WAHA_IMAGE"
+    export WAHA_IMAGE WAHA_IMAGE_PADRAO_DO_KIT
   fi
   PROJECT_DIR="$(pwd)"
 }
@@ -2869,6 +3196,40 @@ reaplicar_baseline() {
   done
 }
 
+# ── As regras de acesso do banco conferem com o que o baseline declara? ──────
+#
+# Usada pelo restore.sh e pelo update.sh depois de `reaplicar_baseline`, pela
+# mesma conta. A régua é a de tests/invariants/hardening-definer-varredura.test.ts.
+# Fica de fora só a função que pertence a uma extensão E a outro dono: quem a
+# declara é a extensão, e esta conta não tem como alterá-la.
+#
+#   0 → conferem
+#   1 → não conferem, ou a conferência não rodou; as linhas ficam em BASELINE_INESPERADO
+# O stderr vai para a tela, fora da lista: aviso do servidor não é acusação.
+conferir_regras_de_acesso() {
+  local abertas vez=1
+  BASELINE_INESPERADO=""
+  until abertas="$(pg_container postgres:17-alpine psql "$(url_do_schema)" -tA -c "/*conf-acesso*/
+      select p.oid::regprocedure
+        from pg_proc p join pg_roles r on r.rolname = 'anon'
+       where p.pronamespace = 'public'::regnamespace and p.prosecdef
+         and has_function_privilege(r.oid, p.oid, 'execute')
+         and (pg_has_role(p.proowner, 'usage') or not exists (
+               select 1 from pg_depend d
+                where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'))
+       order by 1" </dev/null)"; do
+    if [ "$vez" -ge "${BASELINE_TENTATIVAS:-3}" ]; then
+      BASELINE_INESPERADO="a conferência das regras de acesso do banco não rodou (veja o motivo acima)"
+      return 1
+    fi
+    sleep "$((${BASELINE_ESPERA_S:-10} * vez))"
+    vez=$((vez + 1))
+  done
+  [ -n "$abertas" ] || return 0
+  BASELINE_INESPERADO="$(printf '%s\n' "$abertas" | sed 's/^/acesso diferente do que o baseline declara: /')"
+  return 1
+}
+
 # ---------------------------------------------------------------------------
 # O que a rodada do banco conta de si mesma.
 #
@@ -2910,6 +3271,88 @@ ler_rodada_do_banco() {
   # SILÊNCIO o objeto aninhado e gravando as três colunas nulas em toda rodada.
   printf '"disputa_de_banco":%s,"retentativas_do_banco":%s,"passada_do_banco":%s\n' \
     "$([ "$disputa" = "1" ] && printf true || printf false)" "$retentativas" "$passada"
+}
+
+# ── Módulo opcional SUSPENSO: o motivo, e o dono da tabela (#5537) ───────────
+#
+# O baseline termina com `fn_conferir_modulos_instalados()` (migration 0340), que
+# levanta ERROR quando algum módulo ficou `suspenso`: é o que impede a suspensão
+# SILENCIOSA — numa versão anterior a ela, o módulo `financeiro` ficou suspenso e
+# a atualização terminou como "concluída", sem ninguém ver.
+#
+# A mensagem dela, porém, NÃO carrega o motivo, e isso é de propósito: se o texto
+# original entrasse ali, um `already exists` casaria com `BASELINE_ERROS_BENIGNOS`
+# e a linha seria ENGOLIDA pelo filtro do kit — exatamente o silêncio que a
+# conferência existe para impedir. O motivo fica em
+# `modulos_instalados.motivo_suspensao`.
+#
+# O preço é que o operador recebia "modulo suspenso na atualizacao: financeiro —
+# o motivo esta em modulos_instalados.motivo_suspensao" e, logo abaixo, "guarde a
+# mensagem e peça ajuda" — sem causa. Medido no relato do #5537: o motivo era
+# `must be owner of table contact_identities`, e o que decide o que fazer é QUEM
+# é o dono dessa tabela em relação à conta que roda o schema.
+#
+# Por isso a leitura vai por FORA do arquivo, num SELECT separado: a mensagem do
+# baseline continua sem o motivo (é o que a mantém fora da lista de benignos) e o
+# motivo chega à tela do mesmo jeito. Nada aqui altera dono de objeto — só lê
+# catálogo. `alter table … owner to` em tabela de cliente é DDL irreversível e não
+# é decisão do kit; quem alinha a posse é `fn_normalizar_posse_do_public()`, no
+# próprio schema.
+#
+# A tabela citada no motivo é extraída por `substring()` e o dono vem de `pg_class`
+# no MESMO SELECT: sem ida e volta, e sem montar SQL com texto vindo do banco.
+MODULOS_SUSPENSOS_SQL="with suspensos as (
+  select m.modulo,
+         replace(replace(coalesce(m.motivo_suspensao, ''), '|', '/'), E'\n', ' ') as motivo,
+         substring(m.motivo_suspensao from 'must be owner of (?:table|relation) \"?([^\"[:space:]]+)') as tabela
+    from public.modulos_instalados m
+   where m.estado = 'suspenso'
+)
+select s.modulo || '|' || s.motivo || '|' || coalesce(s.tabela, '') || '|' ||
+       coalesce((select pg_get_userbyid(k.relowner)
+                   from pg_class k
+                  where k.relnamespace = 'public'::regnamespace
+                    and k.relname = s.tabela
+                  limit 1), '') || '|' || current_user
+  from suspensos s
+ order by s.modulo"
+
+#   relatar_modulos_suspensos [versão]  →  0: nenhum suspenso (ou não deu para ler)
+#                                          1: há suspenso, e a causa está na tela
+relatar_modulos_suspensos() {
+  local versao="${1:-}" linhas rc=0 modulo motivo tabela dono papel achou=0 posse=0
+  # Leitura que não deu para fazer (banco fora do ar, instalação anterior à 0340,
+  # sem privilégio) NÃO vira aviso e NÃO derruba o passo: o erro que interessa já
+  # está na tela, vindo do baseline, e um diagnóstico que falha não pode inventar
+  # causa nem sujar a saída de quem está no meio de uma atualização.
+  linhas="$(psql_run -tA -F'|' -c "$MODULOS_SUSPENSOS_SQL" 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] || return 0
+  while IFS='|' read -r modulo motivo tabela dono papel; do
+    [ -n "$modulo" ] || continue
+    achou=1
+    c_ylw "⚠ módulo opcional SUSPENSO: $modulo — ${motivo:-a provisionadora falhou sem mensagem registrada}"
+    [ -z "$dono" ] || c_ylw "    a tabela $tabela é de $dono; a conexão que aplica o schema é $papel"
+    # O motivo é o sqlerrm de QUALQUER exceção da provisionadora (`when others`). O
+    # conselho de posse só vale quando ela falhou por posse E outra conta é a dona —
+    # com o mesmo papel dos dois lados, trocar a ADMIN_URL não muda nada.
+    case "$motivo" in
+      *"must be owner"*) [ -z "$dono" ] || [ "$dono" = "$papel" ] || posse=1 ;;
+    esac
+  done <<<"$linhas"
+  [ "$achou" -eq 1 ] || return 0
+  if [ "$posse" -eq 0 ]; then
+    c_ylw "  O CRM segue no ar; o que está desligado é o módulo. O motivo acima veio da provisionadora: guarde a mensagem e peça ajuda."
+    return 1
+  fi
+  c_ylw "  O CRM segue no ar; o que está desligado é o módulo. Isto é dono de OBJETO, não erro de código:"
+  c_ylw "  a provisionadora faz drop/create policy, e policy pertence ao dono da tabela."
+  c_ylw "  Num Supabase próprio, declare SUPABASE_DB_ADMIN_URL no .env com a conta dona do banco e repita:"
+  if [ -n "$versao" ]; then
+    c_ylw "    bash hostgator-setup-kit/update.sh --to $versao --force"
+  else
+    c_ylw "    bash hostgator-setup-kit/update.sh --force"
+  fi
+  return 1
 }
 
 # ── As três imagens que NÓS publicamos ───────────────────────────────────────
@@ -3245,6 +3688,9 @@ gravar_imagens() {
     set_env_var "$envfile" WAHA_IMAGE "$WAHA_IMAGE"
     c_ylw "$(t "  (WAHA atualizado para {1}: a versão anterior tem defeito conhecido no WhatsApp)" "$WAHA_IMAGE")"
   fi
+  # Sem `WAHA_IMAGE` no `.env`, o padrão exportado pelo kit da origem dá lugar
+  # ao desta versão, no ambiente do `up -d` (#5975).
+  reavaliar_waha_padrao_no_ambiente "$envfile"
   # O par dos avisos com o app fechado mora aqui pelo MESMO motivo do WAHA
   # acima: é a função que o update.sh antigo chama depois de reler o kit, então
   # o par chega já na primeira atualização. E chega antes do `up -d`.
@@ -3782,6 +4228,8 @@ trocar_segredo_do_cron_vazado() {
   local dir="${PROJECT_DIR:-$PWD}"
   local marca="${dir}/${MARCA_SEGREDO_DO_CRON_NOME}" envfile="${dir}/.env"
   [ -e "$marca" ] && return 0
+  # A troca reinicia o app; com o sistema desligado de propósito, fica para depois.
+  if acesso_pendente; then return 0; fi
 
   local chave=""
   if [ -n "${INTERNAL_CRON_SECRET:-}" ]; then chave=INTERNAL_CRON_SECRET
@@ -3887,6 +4335,7 @@ _date_da_janela() { TZ="${SYSTEM_UPDATE_WINDOW_TZ:-$SYSTEM_UPDATE_WINDOW_TZ_PADR
 _item_cron() {
   local item="${1-}" min="$2" max="$3" passo="" n
   case "$item" in
+    */) return 1 ;;
     */*) passo="${item#*/}"; item="${item%%/*}" ;;
   esac
   case "$item" in
@@ -3920,7 +4369,8 @@ _item_cron() {
 _campo_cron_valido() {
   local campo="${1-}" min="$2" max="$3" item
   local -a itens=()
-  [ -n "$campo" ] || return 1
+  # Bash read drops the empty item after a trailing comma.
+  case "$campo" in ''|*,) return 1 ;; esac
   IFS=',' read -r -a itens <<<"$campo" || return 1
   [ "${#itens[@]}" -ge 1 ] || return 1
   for item in "${itens[@]}"; do
@@ -4027,6 +4477,20 @@ janela_aberta() {  # janela_aberta [valor]
   hora="${agora%%:*}"; minuto="${agora##*:}"
   if janela_contem "$normalizada" "$minuto" "$hora"; then return 0; fi
   return 1
+}
+
+# Puro: motivo agregado para o pedido NÃO executar agora (#5562). A janela
+# fechada tem precedência; dentro dela, vale o motivo que o app mediu (uso
+# recente, atendimento em andamento, dados indisponíveis). Vazio = pode rodar.
+motivo_de_espera_atualizacao() {  # motivo_de_espera_atualizacao <janela_rc> <motivo_do_app>
+  local janela_rc="${1-}" motivo="${2-}"
+  case "$motivo" in '' | null | nenhum) motivo='' ;; esac
+  if [ "$janela_rc" = 1 ]; then
+    printf 'fora_da_janela\n'
+    return 0
+  fi
+  if [ -n "$motivo" ]; then printf '%s\n' "$motivo"; fi
+  return 0
 }
 
 # Puro: quantos minutos faltam, a partir de <hora>:<minuto>, para a próxima
