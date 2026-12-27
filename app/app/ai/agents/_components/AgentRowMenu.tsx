@@ -121,7 +121,7 @@ export function AgentRowMenu({ agent }: Props) {
           </DropdownMenuItem>
           {isPaused ? (
             <DropdownMenuItem
-              disabled={isArchived}
+              disabled={isArchived || (agent.channel === "voice" && !agent.is_active)}
               onSelect={() =>
                 run(t("Agente reativado."), t("Não foi possível reativar o agente."), () =>
                   unpauseAgentAction(agent.id),

@@ -48,7 +48,13 @@ const ORG_ID = "22222222-4516-4222-8222-222222222222";
 const USER_ID = "11111111-4516-4111-8111-111111111111";
 const CHAVE = "33333333-4516-4333-8333-333333333333";
 
-const FAKE_ADMIN_CLIENT = { admin: true } as never;
+/** A guarda por endereço (`lib/api/recurso-pessoal.ts`) lê a linha antes da rota: ela existe e não é pessoal. */
+const LINHA_COMUM = {
+  select: () => LINHA_COMUM,
+  eq: () => LINHA_COMUM,
+  maybeSingle: async () => ({ data: { id: "linha" }, error: null }),
+};
+const FAKE_ADMIN_CLIENT = { admin: true, from: () => LINHA_COMUM } as never;
 const FAKE_SESSION_CLIENT = { session: true } as never;
 
 function tokenOk(scopes: string[]): void {
@@ -162,6 +168,31 @@ describe("#4516 — GET /api/v1/tasks aceita Bearer com `mcp:read`", () => {
     expect(vi.mocked(listarTarefasHandler).mock.calls[0]?.[1]).toMatchObject({
       organization_id: ORG_ID,
       actor: { type: "user", id: USER_ID },
+    });
+  });
+
+  /**
+   * A FORMA CANÔNICA DA LISTA (#6022): `{ data: { tasks } }`.
+   *
+   * O painel do Cold Call lia `data` como se fosse a lista e estourava
+   * `TypeError: tarefas.map is not a function` — com o contato sem tarefa. O
+   * defeito estava no consumidor, não na rota, e este caso congela a decisão:
+   * `ok()` embrulha em `{ data }` o `{ tasks }` do handler, sem desembrulhar
+   * duas vezes. Quem consome lê `data.tasks` — o `useTasks` é a porta única.
+   */
+  it("⭐ a lista sai como `{ data: { tasks } }`, com as tarefas do contato pedido", async () => {
+    sessaoOk();
+    const { GET } = await import("./route");
+    const CONTATO = "44444444-4444-4444-8444-444444444444";
+    const TAREFA = { id: "t-1", title: "Ligar de volta", contact_id: CONTATO, status: "pending" };
+    vi.mocked(listarTarefasHandler).mockResolvedValueOnce({ tasks: [TAREFA] } as never);
+
+    const res = await GET(req("GET", `/api/v1/tasks?contact_id=${CONTATO}`));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ data: { tasks: [TAREFA] } });
+    expect(vi.mocked(listarTarefasHandler).mock.calls[0]?.[2]).toMatchObject({
+      contact_id: CONTATO,
     });
   });
 });
